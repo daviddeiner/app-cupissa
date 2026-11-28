@@ -148,6 +148,7 @@ async function renderBlackFridaySection() {
     const host=document.getElementById('black-friday-grid');
     if (!host || cupissaBlackFridayLoading) return;
     cupissaBlackFridayLoading=true;
+    host.textContent='Cargando ofertas Black Friday…';
     try {
         const list=[]; let offset=0;
         while(true){

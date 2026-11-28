@@ -5,6 +5,7 @@
 
 /** Marca en rosado la sección activa de la navegación inferior móvil. */
 function setMobileNavSection(section) {
+    if (section === 'home' && document.body.dataset.catalogView === 'black-friday') section = 'black-friday';
     document.body.dataset.appSection = section;
     document.querySelectorAll('#mobile-app-nav .mobile-nav-item[data-mobile-section]').forEach(button => {
         const isActive = button.dataset.mobileSection === section && !button.disabled;
@@ -16,6 +17,7 @@ function setMobileNavSection(section) {
 
 // Los filtros deben estar presentes desde el primer fotograma del catálogo.
 document.body.dataset.appSection = 'home';
+document.body.dataset.catalogView = 'home';
 
 
 /** Abre el perfil como página independiente en escritorio. */
@@ -96,7 +98,24 @@ window.addEventListener('message', event => {
 });
 
 /** Inicio conserva la página viva y solo cierra paneles para volver al catálogo. */
+function cupissaSetCatalogView(section) {
+    document.body.dataset.catalogView = section;
+    const bf=document.getElementById('black-friday-section');
+    if(bf) bf.setAttribute('aria-hidden', String(section!=='black-friday'));
+    document.querySelectorAll('[data-catalog-tab]').forEach(button=>{
+        if(button.dataset.catalogTab===section) button.setAttribute('aria-current','page');
+        else button.removeAttribute('aria-current');
+    });
+}
+function goToBlackFriday() {
+    goToCatalogHome();
+    cupissaSetCatalogView('black-friday');
+    setMobileNavSection('black-friday');
+    renderBlackFridaySection();
+    document.getElementById('catalog-main')?.scrollIntoView({behavior:'instant',block:'start'});
+}
 function goToCatalogHome() {
+    cupissaSetCatalogView('home');
     if (typeof window.cupissaCloseTasks === 'function') window.cupissaCloseTasks();
     setMobileNavSection('home');
     closeProfileModal();
