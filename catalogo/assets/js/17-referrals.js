@@ -94,7 +94,18 @@
   };
   function inviteText() {
     const code = latest?.code || '';
-    return `¡Te invito a conocer Cupissa! Descarga la app, regístrate y escribe mi código ${code} en la sección Juega y gana de tu perfil para aceptar mi invitación. Descubre nuestros productos: https://app.cupissa.com/`;
+    return `💖 ¡Te invito a descubrir CUPISSA!
+
+🎁 Encuentra productos increíbles y participa en Juega y gana.
+
+📲 Descarga la app oficial en Google Play:
+https://play.google.com/store/apps/details?id=com.cupissa.app.twa&pcampaignid=web_share
+
+✨ Crea tu cuenta, entra a Mi perfil > Juega y gana e ingresa mi código de invitación:
+
+🎟️ ${code}
+
+¡Gracias por ayudarme a alcanzar mi recompensa! 💕`;
   }
   window.cupissaCopyInvite = async () => {
     const code = latest?.code;
