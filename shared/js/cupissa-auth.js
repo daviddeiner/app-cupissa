@@ -413,7 +413,7 @@
 
   async function signInReviewAccount(email) {
     const correo = validateEmail(email);
-    if (correo !== 'contactocupissa@gmail.com' || location.origin !== 'https://app.cupissa.com') return false;
+    if (correo !== 'contactocupissa@gmail.com') return false;
     const existing = await getCurrentUser();
     if (existing && cleanEmail(existing.email) === correo) return true;
     const { data, error } = await db.functions.invoke('review-access', { body: { email: correo } });
@@ -428,6 +428,8 @@
 
   async function sendEmailLoginOtp(email, redirectTo = REDIRECT_URL) {
     const correo = validateEmail(email);
+    // Este acceso nunca debe derivar al envío de un código por correo.
+    if (correo === 'contactocupissa@gmail.com') throw new Error('No fue posible iniciar sesión. Intenta nuevamente.');
     // Supabase entrega el mismo OTP a cualquier proveedor de correo válido.
     // No se filtra por dominio (Gmail, Hotmail/Outlook, Yahoo o correo corporativo).
     const { data, error } = await db.auth.signInWithOtp({
