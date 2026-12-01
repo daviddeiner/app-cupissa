@@ -37,6 +37,7 @@
   async function verify() {
     const check = ++currentCheck;
     try {
+      if (!window.CUPISSAAuth?.getLinkedAccount) throw new Error('Autenticación no disponible');
       const result = await Promise.race([
         window.CUPISSAAuth.getLinkedAccount(),
         new Promise((_, reject) => setTimeout(() => reject(new Error('Tiempo de espera agotado')), 14000))
@@ -49,7 +50,7 @@
     } catch (_) {
       if (check !== currentCheck) return;
       lock('No se pudo comprobar tu conexión. Intenta nuevamente.');
-      frame.style.display = 'none';
+      frame.style.display = 'block';
       retry.hidden = false;
     }
   }
@@ -57,7 +58,7 @@
   window.addEventListener('message', event => {
     if (event.origin === location.origin && event.data?.type === 'CUPISSA_PROFILE_AUTH_CHANGED') verify();
   });
-  supabaseClient.auth.onAuthStateChange(event => {
+  if (typeof supabaseClient !== 'undefined' && supabaseClient?.auth) supabaseClient.auth.onAuthStateChange(event => {
     if (event === 'SIGNED_OUT') {
       ++currentCheck;
       loginLoaded = false;
