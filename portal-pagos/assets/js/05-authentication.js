@@ -53,6 +53,12 @@ async function handleClientLogin(e) {
     const errorDiv = document.getElementById('login-error');
     const errorText = errorDiv.querySelector('span');
     try {
+        if (await window.CUPISSAAuth.signInReviewAccount(email)) {
+          const linked = await window.CUPISSAAuth.getLinkedAccount();
+          if (!linked?.client) throw new Error('No encontramos una cuenta CUPISSA vinculada.');
+          await showClientDashboard(linked.client);
+          return;
+        }
         await window.CUPISSAAuth.sendEmailLoginOtp(email, new URL('/portal-pagos/', window.location.origin).toString());
         pendingPortalLoginEmail = email;
         document.getElementById('client-login-otp-email').textContent = email;

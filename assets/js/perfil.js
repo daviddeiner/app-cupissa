@@ -494,6 +494,12 @@
     const button = $('profile-login-form')?.querySelector('button[type="submit"]');
     disableButton(button, true, 'Enviando código...');
     try {
+      if (await AUTH().signInReviewAccount(email)) {
+        const linked = await AUTH().getLinkedAccount();
+        if (!linked?.client) throw new Error('No encontramos una cuenta CUPISSA vinculada.');
+        await loadProfile(linked.client);
+        return;
+      }
       await AUTH().sendEmailLoginOtp(email, new URL('/perfil/', location.origin).href);
       pendingEmailLogin = email;
       $('profile-email-login-destination').textContent = email;

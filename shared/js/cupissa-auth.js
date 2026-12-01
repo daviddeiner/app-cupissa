@@ -411,6 +411,21 @@
      INICIAR SESIÓN CON CORREO (CÓDIGO OTP, SIN CONTRASEÑA)
      ============================================================ */
 
+  async function signInReviewAccount(email) {
+    const correo = validateEmail(email);
+    if (correo !== 'contactocupissa@gmail.com' || location.origin !== 'https://app.cupissa.com') return false;
+    const existing = await getCurrentUser();
+    if (existing && cleanEmail(existing.email) === correo) return true;
+    const { data, error } = await db.functions.invoke('review-access', { body: { email: correo } });
+    if (error || !data?.token_hash) throw new Error('No fue posible iniciar sesión. Intenta nuevamente.');
+    const result = await db.auth.verifyOtp({ token_hash: data.token_hash, type: 'email' });
+    if (result.error || !result.data?.session || cleanEmail(result.data?.user?.email) !== correo) {
+      if (result.data?.session) await db.auth.signOut({ scope: 'local' });
+      throw new Error('No fue posible iniciar sesión. Intenta nuevamente.');
+    }
+    return true;
+  }
+
   async function sendEmailLoginOtp(email, redirectTo = REDIRECT_URL) {
     const correo = validateEmail(email);
     // Supabase entrega el mismo OTP a cualquier proveedor de correo válido.
@@ -815,6 +830,7 @@
     createNewClient,
 
     signIn,
+    signInReviewAccount,
     sendEmailLoginOtp,
     verifyEmailLoginOtp,
 

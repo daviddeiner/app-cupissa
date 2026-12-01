@@ -1,0 +1,2 @@
+[functions.review-access]
+verify_jwt = false
