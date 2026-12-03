@@ -2057,8 +2057,33 @@
      INICIAR PAGO WOMPI
   ===================================================== */
 
+  let webTracker = null;
+  function trackWebPayment(pending) {
+    const button = $('go-to-payment-button');
+    if (button) button.disabled = true;
+    webTracker = window.CupissaPaymentTracker.start({
+      reference: pending.reference,
+      check: () => callCheckoutFunction({
+        action: 'confirm_web_payment', clientId: String(pending.clientId),
+        clientPassword: String(clientSession?.password || sessionFromStorage()?.password || ''),
+        reference: pending.reference, transactionId: pending.transaction?.id || ''
+      }).then(result => result.status === 'APPROVED' && !(result.order || result.orders?.length) ? {status:'PENDING'} : result),
+      onTerminal: async result => {
+        if (result.status === 'APPROVED' && (result.order || result.orders?.length)) {
+          await showSuccess({order: result.order || result.orders[0], orders: result.orders || [result.order], pendingReference: pending.reference, purchasedLines: pending.purchasedLines || []});
+        } else {
+          removePendingWebPayment(pending.reference);
+          if (button) button.disabled = false;
+        }
+        paymentInProgress = false;
+      },
+      onRelease: () => { paymentInProgress = false; if (button) button.disabled = false; webTracker = null; }
+    });
+    return webTracker;
+  }
+
   async function startWebPayment(mode) {
-    if (paymentInProgress) return;
+    if (paymentInProgress || (webTracker && !webTracker.terminal)) return;
 
     if (!['full', 'deposit'].includes(mode)) return;
 
@@ -2208,8 +2233,10 @@
         createdAt: new Date().toISOString()
       };
 
+      pending.purchasedLines = currentCart.map(item => ({...item}));
       // Guardar esta transacción sin sobrescribir las anteriores.
       savePendingWebPayment(pending);
+      const tracker = trackWebPayment(pending);
 
       const checkoutWidget = new window.WidgetCheckout({
         currency: payment.currency,
@@ -2221,8 +2248,6 @@
           integrity: payment.signature
         },
 
-        redirectUrl:
-          `${window.location.origin}/pago-resultado.html`,
 
         customerData: {
           email: customer.correo,
@@ -2238,25 +2263,14 @@
       setProcessing(false);
 
       // El Widget oficial se abre una sola vez.
-      checkoutWidget.open(async function (result) {
+      checkoutWidget.open(function (result) {
         const transaction = result?.transaction;
-
-        if (!transaction?.id) {
-          // No declarar aprobado ni fallido.
-          // El usuario puede regresar mediante redirectUrl.
-          return;
+        if (tracker.terminal) return;
+        if (transaction?.id) {
+          pending.transaction = { id: String(transaction.id), status: 'PENDING' };
+          savePendingWebPayment(pending);
         }
-
-        pending.transaction = {
-          id: String(transaction.id),
-          status: String(
-            transaction.status || 'PENDING'
-          )
-        };
-
-        savePendingWebPayment(pending);
-
-        await confirmPayment(transaction, pending);
+        tracker.closed();
       });
 
     } catch (error) {
@@ -2266,6 +2280,7 @@
       );
 
       setProcessing(false);
+      webTracker?.closed();
 
       showAlert(
         error?.message ||
@@ -2278,7 +2293,7 @@
       if (button) {
         const resultEl = $('payment-result');
 
-        if (!resultEl || resultEl.classList.contains('hidden')) {
+        if ((!webTracker || webTracker.terminal) && (!resultEl || resultEl.classList.contains('hidden'))) {
           button.disabled = false;
           button.textContent = 'Ir a pagar';
         }
@@ -2603,8 +2618,8 @@
     });
   }
 
-  async function clearConfirmedItemsOnly() {
-    const originalLines = currentCart.map(item => ({...item}));
+  async function clearConfirmedItemsOnly(purchasedLines = currentCart) {
+    const originalLines = purchasedLines.map(item => ({...item}));
     const readCart = key => parseStoredCartValue(localStorage.getItem(key));
     // Actualización local inmediata para evitar que un pedido aprobado quede
     // en el carrito si el cliente vuelve al catálogo enseguida.
@@ -2649,7 +2664,7 @@
     // Comenzar la limpieza inmediatamente, sin retrasar la confirmación visual.
     const cartSynchronization = result?.testOrder
       ? Promise.resolve()
-      : clearConfirmedItemsOnly();
+      : clearConfirmedItemsOnly(result?.purchasedLines ?? currentCart);
 
     const orders =
       Array.isArray(result?.orders) &&
@@ -2725,53 +2740,12 @@
   ===================================================== */
 
   async function recoverApprovedPayment() {
-    try {
-      const params = new URLSearchParams(
-        window.location.search
-      );
-
-      const transactionId = params.get('id');
-      const pending = getPendingWebPayment();
-
-      // Wompi devuelve el identificador mediante ?id=
-      if (transactionId && pending?.reference) {
-        pending.transaction = {
-          id: transactionId,
-          status: 'PENDING'
-        };
-
-        savePendingWebPayment(pending);
-
-        await confirmPayment(
-          pending.transaction,
-          pending
-        );
-
-        return true;
-      }
-
-      // Recuperar si ya existe un identificador guardado.
-      if (
-        pending?.reference &&
-        pending?.transaction?.id &&
-        pending?.clientId
-      ) {
-        await confirmPayment(
-          pending.transaction,
-          pending
-        );
-
-        return true;
-      }
-
-    } catch (error) {
-      console.warn(
-        'No fue posible recuperar el pago pendiente:',
-        error
-      );
-    }
-
-    return false;
+    const pending = getPendingWebPayment();
+    if (!pending?.reference || String(pending.clientId) !== String(clientSession?.id)) return false;
+    const id = new URLSearchParams(location.search).get('id');
+    if (id) { pending.transaction = {id,status:'PENDING'}; savePendingWebPayment(pending); }
+    trackWebPayment(pending).closed();
+    return true;
   }
 
   /* =====================================================
@@ -2794,7 +2768,10 @@
       }
 
       await loadReferralDiscount();
-      await loadCartAndProducts();
+      try { await loadCartAndProducts(); } catch (cartError) {
+        if (await recoverApprovedPayment()) return;
+        throw cartError;
+      }
       await loadDeliveryRates();
 
       renderMiniCart();
