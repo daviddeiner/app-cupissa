@@ -1,0 +1,44 @@
+CUPISSA — SEGUIMIENTO DE PAGOS WOMPI (03/12/2026)
+
+ALCANCE: anticipo y total de pedidos; cuota mínima y deuda total de crédito.
+El panel consulta Supabase desde que se genera la referencia (cada 2,5 s
+en primer plano y 8 s en segundo plano, sujeto a restricciones del navegador).
+PAGO APROBADO se muestra exclusivamente después de verificar la transacción
+con Wompi y confirmar el registro en CUPISSA. Un cierre o error de red no
+aprueba el pago. El webhook funciona aunque la página esté cerrada.
+
+INSTALACIÓN (IMPORTANTE: publicar tanto backend como frontend)
+1. Supabase > Edge Functions > swift-endpoint > index.ts: reemplaza por
+   supabase/functions/swift-endpoint/index.ts de este paquete y despliega.
+   La verificación JWT de esa función debe estar desactivada para el webhook.
+   Las acciones de cliente validan las credenciales del cliente.
+2. Despliega también credit-payments con el index.ts de su carpeta. Esta
+   función crea la referencia del crédito; swift-endpoint lo confirma.
+   Conserva las tablas y RPC existentes, incluida aplicar_pago_credito.
+3. En Edge Functions > Secrets verifica WOMPI_PUBLIC_KEY,
+   WOMPI_PRIVATE_KEY, WOMPI_INTEGRITY_SECRET y WOMPI_EVENTS_SECRET del
+   mismo ambiente. Nunca copies las claves privadas en el JavaScript web.
+4. En el panel de Wompi, configura/verifica la URL de eventos del ambiente:
+   https://lkdxtesgwqoizobxaawp.supabase.co/functions/v1/swift-endpoint
+   Debe recibir transaction.updated. La firma del evento y la consulta
+   privada de Wompi son verificadas por el servidor.
+5. Publica el contenido actualizado de la web y, si lo usas, la app.
+   Los dos ZIP incluyen la misma versión segura de ambas Edge Functions.
+   No es necesaria una migración SQL nueva si el esquema existente funciona.
+6. Recarga la página web / actualiza la aplicación instalada.
+
+PRUEBAS ANTES DE PUBLICAR EN PRODUCCIÓN
+Usa el ambiente sandbox y verifica los registros en pagos_web, pedidos_web
+y pagos_credito. Prueba anticipo, total, mínima y deuda total. Verifica que:
+- Al abrir Wompi el panel muestra Verificando pago.
+- Sin pagar, cerrar Wompi nunca muestra aprobado.
+- Pago aprobado registra pedido/abono sin pulsar Volver al comercio.
+- Si cierras completamente la página el webhook aplica el pago; al regresar
+  al checkout/portal se recupera la referencia pendiente.
+- Pago rechazado no registra pedido ni abono.
+- Repetir consulta y webhook no duplica el mismo registro.
+- Si Wompi confirma pero falla el registro, sigue pendiente y se reintenta.
+La confirmación no puede ser literalmente instantánea: depende de Wompi,
+el webhook, la red y Supabase. No se puede mostrar una pestaña en una página
+cerrada; el servidor sigue trabajando. No se puede confirmar una compra
+real desde este ZIP sin desplegar ni acceder a los servicios.
