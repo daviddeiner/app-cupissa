@@ -455,6 +455,9 @@ async function verifyWompiTransaction(transactionId: string) {
     );
   }
 
+  if (String(payload.data.id || "") !== transactionId) {
+    throw new Error("La transacción consultada no coincide con el identificador solicitado.");
+  }
   return payload.data;
 }
 
@@ -513,8 +516,9 @@ function buildCreditPaymentUpdates(credits: any[], type: "min" | "tot") {
     const paid = newDebt <= 0.009;
     cupoDelta += installment;
 
-    let due = credit.proximo_vencimiento ?? "";
-    if (paid) due = "";
+    // Igual al Portal de Pagos: un crédito liquidado no tiene vencimiento.
+    let due: string | null = credit.proximo_vencimiento ?? null;
+    if (paid) due = null;
     else if (installment > 0 && credit.proximo_vencimiento) {
       due = creditNextDueDate(credit.proximo_vencimiento, credit[CREDIT_FREQ_COLUMN]);
     }
@@ -554,6 +558,9 @@ async function processCreditWompiTransaction(db: any, transaction: any) {
   }
 
   if (payment.aplicado) {
+    if (payment.wompi_transaction_id && String(payment.wompi_transaction_id) !== transactionId) {
+      throw new Error("La referencia del crédito ya fue aplicada con otra transacción.");
+    }
     return { status: "APPROVED", duplicate: true, reference };
   }
 
@@ -572,6 +579,11 @@ async function processCreditWompiTransaction(db: any, transaction: any) {
   }
 
   if (transactionStatus !== "APPROVED") {
+    if (transactionStatus === "PENDING") {
+      const { error } = await db.from("pagos_credito").update({ wompi_transaction_id: transactionId })
+        .eq("reference", reference).eq("aplicado", false).is("wompi_transaction_id", null);
+      if (error) throw error;
+    }
     return { status: transactionStatus, processed: false, reference };
   }
 
@@ -1493,6 +1505,11 @@ async function finalizeScheduledOrder(
     );
   }
 
+  const originalId = String(payment.wompi_transaction_id || "");
+  if (!originalId.startsWith("PENDING_") && originalId !== transactionId) {
+    throw new Error("Esta referencia ya está asociada a otra transacción.");
+  }
+
   const getOrdersByIds = async (ids: string[]) => {
     if (!ids.length) return [];
 
@@ -1548,108 +1565,37 @@ async function finalizeScheduledOrder(
     }
   }
 
-  const originalId = String(
-    payment.wompi_transaction_id || ""
-  );
-
-  if (originalId.startsWith("PENDING_")) {
-    const { data: claimed, error } = await db
-      .from("pagos_web")
-      .update({
-        wompi_transaction_id: transactionId,
-        datos: {
-          ...data,
-          transaction_id: transactionId,
-          transaction_status: "APPROVED",
-          processing_started_at: new Date().toISOString(),
-        },
-      })
-      .eq("id", payment.id)
-      .eq("wompi_transaction_id", originalId)
-      .select("*")
-      .maybeSingle();
-
-    if (error) throw error;
-
-    if (!claimed) {
-      const { data: fresh, error: freshError } =
-        await db
-          .from("pagos_web")
-          .select("*")
-          .eq("referencia", reference)
-          .maybeSingle();
-
-      if (freshError) throw freshError;
-
-      if (fresh?.estado === "APLICADO") {
-        const ids = Array.isArray(fresh.datos?.order_ids)
-          ? fresh.datos.order_ids.map(String)
-          : fresh.datos?.order_id
-            ? [String(fresh.datos.order_id)]
-            : [];
-
-        const orders = await getOrdersByIds(ids);
-
-        if (orders.length) {
-          return {
-            status: "APPROVED",
-            order: orders[0],
-            orders,
-          };
-        }
-      }
-
-      return {
-        status: "PENDING",
-        order: null,
-        orders: [],
-      };
-    }
-
-    payment = claimed;
-  } else if (originalId !== transactionId) {
-    throw new Error(
-      "Esta referencia ya está asociada a otra transacción."
-    );
-  } else if (payment.estado === "APLICADO") {
-    const orders = await getOrdersByIds(savedIds);
-
-    if (orders.length) {
-      return {
-        status: "APPROVED",
-        order: orders[0],
-        orders,
-      };
-    }
-  } else if (
-    payment.estado === "PROCESANDO" &&
-    data.transaction_id === transactionId &&
-    data.processing_started_at
-  ) {
-    const age =
-      Date.now() -
-      new Date(data.processing_started_at).getTime();
-
-    if (Number.isFinite(age) && age < 30000) {
-      return {
-        status: "PENDING",
-        order: null,
-        orders: [],
-      };
-    }
-
-    const { error } = await db
-      .from("pagos_web")
-      .update({
-        datos: {
-          ...data,
-          processing_started_at: new Date().toISOString(),
-        },
-      })
-      .eq("id", payment.id);
-
-    if (error) throw error;
+  if (payment.estado === "APLICADO") {
+    // Nunca volver a insertar un pedido marcado aplicado cuyos IDs no aparecen.
+    throw new Error("Pago aplicado sin pedidos recuperables; revisar el registro.");
   }
+  const previousStart = data.processing_started_at;
+  const age = previousStart ? Date.now() - new Date(previousStart).getTime() : Infinity;
+  if (!originalId.startsWith("PENDING_") && Number.isFinite(age) && age < 120000) {
+    return { status: "PENDING", order: null, orders: [] };
+  }
+
+  // Tanto el webhook como el regreso del navegador pasan por este candado.
+  // El compare-and-set del timestamp permite que un solo proceso recupere un
+  // intento interrumpido, sin que dos reintentos inserten el mismo pedido.
+  let claim = db.from("pagos_web").update({
+    estado: "PROCESANDO",
+    wompi_transaction_id: transactionId,
+    datos: {
+      ...data,
+      transaction_id: transactionId,
+      transaction_status: "APPROVED",
+      processing_started_at: new Date().toISOString(),
+    },
+  }).eq("id", payment.id).eq("wompi_transaction_id", originalId)
+    .eq("estado", payment.estado);
+  claim = previousStart
+    ? claim.eq("datos->>processing_started_at", String(previousStart))
+    : claim.is("datos->>processing_started_at", null);
+  const { data: claimed, error: claimError } = await claim.select("*").maybeSingle();
+  if (claimError) throw claimError;
+  if (!claimed) return { status: "PENDING", order: null, orders: [] };
+  payment = claimed;
 
   const insertedOrders: any[] = [];
 
@@ -1803,6 +1749,20 @@ async function finalizeScheduledOrder(
 // CONFIRMAR PAGO DESDE LA PÁGINA DE CHECKOUT
 // -----------------------------------------------------
 
+async function confirmCreditTrackedPayment(db: any, body: any) {
+  const legacy = await authenticateLegacyClient(db, String(body.clientId || ""), String(body.clientPassword || ""));
+  const reference = String(body.reference || "");
+  const { data: payment, error } = await db.from("pagos_credito")
+    .select("*").eq("reference", reference).eq("cliente_id", String(legacy.id)).maybeSingle();
+  if (error) throw error;
+  if (!payment) return json({ error: "Pago no encontrado." }, 404);
+  const id = String(body.transactionId || payment.wompi_transaction_id || "");
+  if (!id) return json({ status: "PENDING" });
+  const tx = await verifyWompiTransaction(id);
+  if (String(tx.reference) !== reference) return json({ error: "La referencia no coincide." }, 400);
+  return json(await processCreditWompiTransaction(db, tx));
+}
+
 async function confirmWebPayment(db: any, body: any) {
   const legacy = await authenticateLegacyClient(
     db,
@@ -1811,11 +1771,10 @@ async function confirmWebPayment(db: any, body: any) {
   );
 
   const reference = String(body.reference || "");
-  const transactionId = String(body.transactionId || "");
+  let transactionId = String(body.transactionId || "");
 
   if (
-    !reference.startsWith(`CUPWEB-${legacy.id}-`) ||
-    !transactionId
+    !reference.startsWith(`CUPWEB-${legacy.id}-`)
   ) {
     return json(
       {
@@ -1847,6 +1806,12 @@ async function confirmWebPayment(db: any, body: any) {
       404
     );
   }
+
+  if (!transactionId) {
+    const storedId = String(payment.wompi_transaction_id || "");
+    transactionId = String(payment.datos?.transaction_id || (storedId.startsWith("PENDING_") ? "" : storedId));
+  }
+  if (!transactionId) return json({ status: "PENDING" });
 
   const transaction = await verifyWompiTransaction(
     transactionId
@@ -1922,22 +1887,18 @@ async function confirmWebPayment(db: any, body: any) {
         ? payment.datos
         : {};
 
-    await db
-      .from("pagos_web")
-      .update({
-        estado: "ERROR",
-        datos: {
-          ...data,
-          transaction_status: String(transaction.status),
-          transaction_id: transactionId,
-        },
-      })
-      .eq("id", payment.id);
-
-    await db.rpc(
-      "cupissa_liberar_cupo_pedido",
-      { p_referencia: reference }
-    );
+    if (String(payment.wompi_transaction_id).startsWith("PENDING_") && payment.estado !== "APLICADO") {
+      const { data: failed, error: failureError } = await db.from("pagos_web").update({
+        estado: "ERROR", wompi_transaction_id: transactionId,
+        datos: { ...data, transaction_status: String(transaction.status), transaction_id: transactionId },
+      }).eq("id", payment.id).eq("estado", payment.estado)
+        .eq("wompi_transaction_id", payment.wompi_transaction_id).select("id");
+      if (failureError) throw failureError;
+      if (failed?.length) {
+        await db.rpc("cupissa_liberar_cupo_pedido", { p_referencia: reference });
+        if (data.referral_discount) await db.rpc("cupissa_referral_release", { p_referencia: reference });
+      }
+    }
 
     return json({
       status: String(transaction.status),
@@ -1977,6 +1938,10 @@ Deno.serve(async (req) => {
 
     if (body.action === "create_web_payment") {
       return await createWebPayment(db, body);
+    }
+
+    if (body.action === "confirm_credit_payment") {
+      return await confirmCreditTrackedPayment(db, body);
     }
 
     if (body.action === "confirm_web_payment") {
@@ -2056,6 +2021,14 @@ Deno.serve(async (req) => {
       transaction.status || "PENDING"
     ).toUpperCase();
 
+    // Un evento final puede llegar antes de que la API refleje el nuevo estado.
+    // No confirmar recepción definitiva hasta poder consultar el estado final.
+    const eventStatus = String(incoming.status || "").toUpperCase();
+    if (["APPROVED", "DECLINED", "ERROR", "VOIDED"].includes(eventStatus) &&
+        transactionStatus === "PENDING") {
+      return json({ received: true, retry: true, status: "PENDING" }, 503);
+    }
+
     // Los pagos del Portal de Pagos usan referencias CRED-.
     // Se procesan aquí sin tocar el flujo normal CUPWEB-.
     if (reference.startsWith("CRED-")) {
@@ -2064,11 +2037,14 @@ Deno.serve(async (req) => {
         transaction
       );
 
+      // Wompi solo debe recibir HTTP 200 cuando el pago aprobado ya fue aplicado.
+      const retryCredit = transactionStatus === "APPROVED" && creditResult.status !== "APPROVED";
       return json({
         received: true,
         credit_payment: true,
         ...creditResult,
-      });
+        retry: retryCredit,
+      }, retryCredit ? 503 : 200);
     }
 
     if (
@@ -2093,7 +2069,8 @@ Deno.serve(async (req) => {
         if (
           failedOrderPayment?.datos?.tipo ===
             "PEDIDO_AGENDADO" &&
-          failedOrderPayment.estado !== "APLICADO"
+          failedOrderPayment.estado !== "APLICADO" &&
+          String(failedOrderPayment.wompi_transaction_id || "").startsWith("PENDING_")
         ) {
           const failedData =
             failedOrderPayment.datos &&
@@ -2102,6 +2079,7 @@ Deno.serve(async (req) => {
               : {};
 
           const {
+            data: failedClaim,
             error: markOrderFailedError,
           } = await db
             .from("pagos_web")
@@ -2115,11 +2093,15 @@ Deno.serve(async (req) => {
                 processing_started_at: null,
               },
             })
-            .eq("id", failedOrderPayment.id);
+            .eq("id", failedOrderPayment.id)
+            .neq("estado", "APLICADO")
+            .eq("wompi_transaction_id", failedOrderPayment.wompi_transaction_id)
+            .select("id");
 
           if (markOrderFailedError) {
             throw markOrderFailedError;
           }
+          if (!failedClaim?.length) return json({ received: true, status: transactionStatus });
 
           const { error: releaseError } = await db.rpc(
             "cupissa_liberar_cupo_pedido",
@@ -2145,6 +2127,19 @@ Deno.serve(async (req) => {
       });
     }
 
+    if (transactionStatus === "PENDING" && reference.startsWith("CUPWEB-")) {
+      const { data: pending, error } = await db.from("pagos_web").select("*").eq("referencia", reference).maybeSingle();
+      if (error) throw error;
+      if (pending && String(pending.wompi_transaction_id).startsWith("PENDING_") &&
+          pending.datos?.tipo === "PEDIDO_AGENDADO" && transaction.currency === "COP" &&
+          Number(transaction.amount_in_cents) === Number(pending.datos.amount_to_pay_cents)) {
+        const { error: updateError } = await db.from("pagos_web")
+          .update({ datos: { ...pending.datos, transaction_id: String(transaction.id), transaction_status: "PENDING" } })
+          .eq("id", pending.id).eq("estado", pending.estado).eq("wompi_transaction_id", pending.wompi_transaction_id);
+        if (updateError) throw updateError;
+      }
+    }
+
     if (transactionStatus !== "APPROVED") {
       return json({
         received: true,
@@ -2162,14 +2157,11 @@ Deno.serve(async (req) => {
 
       if (error) throw error;
 
-      if (
-        !payment ||
-        payment.datos?.tipo !== "PEDIDO_AGENDADO"
-      ) {
-        return json({
-          received: true,
-          ignored: true,
-        });
+      if (!payment || payment.datos?.tipo !== "PEDIDO_AGENDADO") {
+        // Una referencia CUPWEB aprobada no puede perderse por un registro
+        // todavía no visible o incompleto. Wompi debe reintentar.
+        console.error("Pago CUPWEB aprobado sin datos de pedido:", reference);
+        return json({ received: true, retry: true, status: "PENDING" }, 503);
       }
 
       const result = await finalizeScheduledOrder(
@@ -2178,13 +2170,14 @@ Deno.serve(async (req) => {
         transaction
       );
 
+      const applied = result.status === "APPROVED" && Boolean(result.order);
+      // Evitar acusar recibo de un pedido que otro proceso aún está registrando.
       return json({
-        success: result.status === "APPROVED",
-        order: result.order,
-        orders:
-          result.orders ||
-          (result.order ? [result.order] : []),
-      });
+        received: true,
+        success: applied,
+        status: applied ? "APPROVED" : "PENDING",
+        retry: !applied,
+      }, applied ? 200 : 503);
     }
 
     return json({
