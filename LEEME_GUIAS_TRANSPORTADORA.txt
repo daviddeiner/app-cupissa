@@ -1,0 +1,5 @@
+CUPISSA - GUIAS DE TRANSPORTADORA
+1. Actualizar la app con estos archivos.
+2. En Supabase > Edge Functions > cupissa-domicilios, reemplazar el codigo completo con supabase/functions/cupissa-domicilios/index.ts y pulsar Deploy.
+3. No ejecutar SQL adicional si ya se instalo la tabla de transportadora.
+4. En Perfil > Tus pedidos, comprobar que solo los pedidos con guia registrada muestran Ver foto de guia.
