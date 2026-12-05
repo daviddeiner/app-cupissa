@@ -1,5 +1,6 @@
-CUPISSA - GUIAS DE TRANSPORTADORA
-1. Actualizar la app con estos archivos.
-2. En Supabase > Edge Functions > cupissa-domicilios, reemplazar el codigo completo con supabase/functions/cupissa-domicilios/index.ts y pulsar Deploy.
-3. No ejecutar SQL adicional si ya se instalo la tabla de transportadora.
-4. En Perfil > Tus pedidos, comprobar que solo los pedidos con guia registrada muestran Ver foto de guia.
+CUPISSA - CORRECCION GUIAS V4
+1. Ejecutar supabase/CUPISSA_GUIAS_CLIENTE.sql en el SQL Editor de Supabase.
+2. Desplegar supabase/functions/cupissa-domicilios/index.ts reemplazando la función existente.
+3. Publicar los archivos de la app. La web debe actualizarse también con su ZIP.
+4. Cerrar y volver a abrir el perfil. Los pedidos con guía propia registrada y foto existente muestran Ver foto de guía.
+El SQL devuelve información de diagnóstico del pedido CUP0171 sin modificar sus datos.
