@@ -264,44 +264,70 @@
      ============================================================ */
 
   async function ensureProfile(client) {
-    // La sesión Auth es la identidad permanente; no reasociar perfiles por teléfono.
-    const authUser = await AUTH().getCurrentUser();
-    if (!authUser?.id) throw new Error('Inicia sesión para continuar.');
-    const email = cleanEmail(authUser.email);
-    const belongsToAccount = profile => profile && (
-      String(profile.auth_user_id || '') === String(authUser.id) ||
-      (!profile.auth_user_id && email && cleanEmail(profile.correo) === email &&
-        String(profile.cliente_id || '') === String(client.id))
-    );
+    // Priorizar el perfil que devuelve la RPC segura; evita depender de una lectura
+    // directa de clientes_web cuando RLS restringe el SELECT del navegador.
     try {
       const linked = await AUTH().getLinkedAccount();
-      if (belongsToAccount(linked?.profile)) return linked.profile;
+      if (linked?.profile && String(linked.profile.cliente_id || '') === String(client.id)) {
+        return linked.profile;
+      }
     } catch (error) {
       console.warn('[CUPISSA PERFIL] No se pudo recuperar el perfil mediante la vinculación segura:', error);
     }
-    const byAuth = await clientDb.from('clientes_web').select('*')
-      .eq('auth_user_id', authUser.id).maybeSingle();
-    if (byAuth.error) throw byAuth.error;
-    if (byAuth.data) return byAuth.data;
-    const { data, error } = await clientDb.from('clientes_web').select('*')
-      .eq('cliente_id', String(client.id)).maybeSingle();
+
+    const { data, error } = await clientDb
+      .from('clientes_web')
+      .select('*')
+      .eq('cliente_id', String(client.id))
+      .maybeSingle();
+
     if (error) throw error;
-    if (data) {
-      if (!belongsToAccount(data)) throw new Error('El perfil no corresponde a tu cuenta. Contacta a CUPISSA.');
-      return data;
+    if (data) return data;
+
+    const byPhone = await clientDb
+      .from('clientes_web')
+      .select('*')
+      .eq('telefono', client.telefono || '')
+      .maybeSingle();
+
+    if (byPhone.error) throw byPhone.error;
+
+    if (byPhone.data) {
+      const linked = await clientDb
+        .from('clientes_web')
+        .update({
+          cliente_id: String(client.id),
+          correo: client.correo || byPhone.data.correo || ''
+        })
+        .eq('id', byPhone.data.id)
+        .select('*')
+        .single();
+
+      if (linked.error) throw linked.error;
+      return linked.data;
     }
-    if (!email) throw new Error('Tu cuenta necesita un correo registrado.');
+
     const parsed = splitName(client.nombre || '');
-    const inserted = await clientDb.from('clientes_web').insert([{
-      auth_user_id: authUser.id,
+
+    const newProfile = {
       cliente_id: String(client.id),
       nombres: parsed.nombres,
       apellidos: parsed.apellidos,
       telefono: client.telefono || '',
-      correo: email,
-      direccion: '', barrio: '', ciudad: ''
-    }]).select('*').single();
+      correo: client.correo || '',
+      direccion: '',
+      barrio: '',
+      ciudad: ''
+    };
+
+    const inserted = await clientDb
+      .from('clientes_web')
+      .insert([newProfile])
+      .select('*')
+      .single();
+
     if (inserted.error) throw inserted.error;
+
     return inserted.data;
   }
 
@@ -1401,7 +1427,10 @@
 
   /* ============================================================
      CARGA DE PEDIDOS
-     Propiedad permanente mediante la cuenta autenticada.
+     Conserva las tres vías de búsqueda:
+     - cliente_web_id
+     - cliente_id
+     - teléfono
      ============================================================ */
 
   async function loadOrders() {
@@ -1415,36 +1444,69 @@
       </div>
     `;
 
-    // Supabase resuelve el propietario a partir de la sesión autenticada.
-    // No usar teléfono, dirección, correo editable ni IDs aportados por el navegador.
-    const rows = [];
-    const pageSize = 200;
-    let error = null;
-    try {
-      for (let offset = 0; ; offset += pageSize) {
-        const result = await clientDb.rpc('cupissa_mis_pedidos_permanentes')
+    const queries = [];
+
+    if (currentProfile.id) {
+      queries.push(
+        clientDb
+          .from('pedidos_web')
+          .select('*')
+          .eq('cliente_web_id', String(currentProfile.id))
           .order('created_at', { ascending: false })
-          .order('id', { ascending: false })
-          .range(offset, offset + pageSize - 1);
-        if (result.error) throw result.error;
-        const page = result.data || [];
-        rows.push(...page);
-        if (page.length < pageSize) break;
-      }
-    } catch (err) {
-      error = err;
+      );
     }
-    if (error) {
-      console.error('[CUPISSA PEDIDOS]', error);
+
+    if (currentClient.id) {
+      queries.push(
+        clientDb
+          .from('pedidos_web')
+          .select('*')
+          .eq('cliente_id', String(currentClient.id))
+          .order('created_at', { ascending: false })
+      );
+    }
+
+    const phone = cleanPhone(
+      currentProfile.telefono || currentClient.telefono
+    );
+
+    if (phone) {
+      queries.push(
+        clientDb
+          .from('pedidos_web')
+          .select('*')
+          .eq('telefono', phone)
+          .order('created_at', { ascending: false })
+      );
+    }
+
+    if (!queries.length) {
+      container.innerHTML =
+        '<div class="bg-white p-5 rounded-2xl text-sm text-slate-500">No encontramos pedidos.</div>';
+      return;
+    }
+
+    const results = await Promise.all(queries);
+
+    const errors = results
+      .filter(result => result.error)
+      .map(result => result.error);
+
+    const successfulResults = results.filter(
+      result => !result.error
+    );
+
+    if (!successfulResults.length) {
+      console.error('[CUPISSA PEDIDOS]', errors);
+
       container.innerHTML = `
         <div class="bg-white p-5 rounded-2xl text-sm text-rose-600">
           No fue posible cargar tus pedidos. Inténtalo más tarde.
         </div>
       `;
+
       return;
     }
-    const errors = [];
-    const successfulResults = [{ data: rows }];
 
     const ordersById = new Map();
 
@@ -1818,6 +1880,7 @@
       b.onclick=()=>window.cupissaVerEntregaCliente(order.id);
       $('profile-order-detail').appendChild(b);
     }
+    if(window.__cupissaGuideIds?.has(String(order.id))){const b=document.createElement('button');b.type='button';b.className='cupissa-delivery-client-button';b.textContent='Ver foto de guía';b.onclick=()=>window.cupissaVerGuiaCliente(order.id);$('profile-order-detail').appendChild(b);}
     $('profile-order-modal').classList.remove('hidden');
   };
 
@@ -1827,6 +1890,16 @@
 
   // Las URLs privadas expiran después de 5 minutos; se solicitan únicamente
   // cuando el cliente autenticado abre su propio comprobante.
+  window.cupissaVerGuiaCliente=async function(pedidoId) {
+    try {
+      const {data,error}=await clientDb.functions.invoke('cupissa-domicilios',{body:{action:'view_guide',pedido_id:String(pedidoId)}});
+      if(error||!data?.ok)throw new Error(data?.error||error?.message||'Guía no disponible');
+      document.getElementById('cupissa-delivery-client-proof')?.remove();
+      const overlay=document.createElement('div');overlay.id='cupissa-delivery-client-proof';overlay.className='cupissa-delivery-client-overlay';
+      overlay.innerHTML=`<div role="dialog" aria-modal="true" aria-label="Guía de envío" class="cupissa-delivery-client-panel"><button type="button" class="cupissa-delivery-client-close">Cerrar ×</button><h2>Guía de Interrapidísimo</h2><img src="${safe(data.foto_url)}" alt="Fotografía de la guía"></div>`;
+      overlay.querySelector('button').onclick=()=>overlay.remove();overlay.addEventListener('click',e=>{if(e.target===overlay)overlay.remove();});document.body.appendChild(overlay);
+    }catch(error){alert('No pudimos mostrar la guía: '+error.message);}
+  };
   window.cupissaVerEntregaCliente=async function(pedidoId) {
     try {
       const {data,error}=await clientDb.functions.invoke('cupissa-domicilios',{

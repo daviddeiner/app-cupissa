@@ -11,7 +11,7 @@
   const itemId = p => String(p?.productId || p?.producto_id || p?.product_id || p?.id || '');
   const photo = p => String(p?.foto || p?.imagen_url || p?.image_url || p?.imagen || p?.fotos?.[0] || p?.imagenes?.[0] || '');
   const catalogUrl = id => '/catalogo/?cupissa_product=' + encodeURIComponent(id);
-  let profile, account, current = 'inicio', activeFilter = 'todos', refreshInterval, eventChannel, proofIds = new Set();
+  let profile, account, current = 'inicio', activeFilter = 'todos', refreshInterval, eventChannel, proofIds = new Set(), guideIds = new Set();
   let orders = [], navigationHistory = [];
   const isApp = Boolean(window.CUPISSA_IS_APP);
 
@@ -224,6 +224,7 @@
         <div class="cupissa-order-actions">
           <details class="cupissa-order-more"><summary aria-label="Opciones del pedido">•••</summary><div>${canCancel?`<button data-cancel-order="${id}">Cancelar pedido</button>`:'<span>No se puede cancelar después de agendamiento en fabricación</span>'}</div></details>
           <button type="button" data-reorder="${id}">Comprar de nuevo</button>
+          ${guideIds.has(String(o.id)) ? `<button type="button" data-guide="${id}">Ver foto de guía</button>` : ''}
           ${delivery && proofIds.has(String(o.id)) ? `<button type="button" data-proof="${id}">Ver foto de entrega</button>` : ''}
           <button type="button" onclick="openProfileOrder('${id}')">Ver pedido</button>
         </div>
@@ -256,6 +257,12 @@
       const rows=typeof data==='string'?JSON.parse(data):data;
       proofIds=new Set((Array.isArray(rows)?rows:[]).map(row=>String(row.pedido_id)));
     } catch(e) { proofIds=new Set(); }
+    try {
+      const {data,error}=await db().functions.invoke('cupissa-domicilios',{body:{action:'list_guides',pedido_ids:orders.map(o=>String(o.id)).slice(0,150)}});
+      if(error||!data?.ok)throw new Error('Guías no disponibles');
+      guideIds=new Set(data.ids||[]);
+    }catch(e){guideIds=new Set();}
+    window.__cupissaGuideIds=guideIds;
     paintOrders();
   }
   window.cupissaRenderOrdersV2=async (rows)=>{
@@ -413,7 +420,7 @@
     });
   }
   window.cupissaExperienceProfileUpdated=(currentProfile,currentAccount)=>{
-    profile=currentProfile;account=currentAccount;orders=[];proofIds=new Set();navigationHistory=[];
+    profile=currentProfile;account=currentAccount;orders=[];proofIds=new Set();guideIds=new Set();window.__cupissaGuideIds=guideIds;navigationHistory=[];
     window.__cupissaMessages=[];window.__cupissaMessagesError='';
     init();go('inicio');loadProducts();
     if(refreshInterval) clearInterval(refreshInterval);
@@ -445,9 +452,11 @@
     const cancel=e.target.closest('[data-cancel-order]');
     const again=e.target.closest('[data-reorder]');
     const proof=e.target.closest('[data-proof]');
+    const guide=e.target.closest('[data-guide]');
     const order=e.target.closest('[data-open-order]');
     if(cancel) cancelOrderClicked(cancel);
     else if(again) reorder(again.dataset.reorder);
+    else if(guide) window.cupissaVerGuiaCliente?.(guide.dataset.guide);
     else if(proof) window.cupissaVerEntregaCliente?.(proof.dataset.proof);
     else if(order) {go('pedidos');window.openProfileOrder?.(order.dataset.openOrder);}
   });

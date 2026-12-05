@@ -1116,22 +1116,20 @@ async function createWebPayment(db: any, body: any) {
 
   profile = byLegacyId;
 
-  // El correo de la cuenta legado autenticada, nunca el teléfono o el correo de entrega.
-  const accountEmail = String(legacy.correo || "").trim().toLowerCase();
   if (!profile) {
-    if (!accountEmail) throw new Error("Tu cuenta necesita un correo registrado para vincular el pedido.");
-    const emailPattern = accountEmail.replace(/[\\%_]/g, "\\$&");
-    const { data: byEmail, error: emailError } = await db
-      .from("clientes_web").select("*")
-      .ilike("correo", emailPattern).maybeSingle();
-    if (emailError) throw new Error("No fue posible identificar un perfil único para tu correo.");
-    if (byEmail && String(byEmail.correo || "").trim().toLowerCase() !== accountEmail) {
-      throw new Error("El correo no coincide con el perfil de tu cuenta.");
+    const email = String(legacy.correo || "").trim().toLowerCase();
+    if (!email || email !== String(customer.correo || "").trim().toLowerCase()) {
+      return json({error:"El correo del pedido debe coincidir con tu cuenta CUPISSA."},409);
     }
-    if (byEmail?.cliente_id && String(byEmail.cliente_id) !== String(legacy.id)) {
-      throw new Error("El correo ya está vinculado a otra cuenta. Contacta a CUPISSA.");
-    }
-    profile = byEmail;
+    const {data: byEmail,error: emailError}=await db.from("clientes_web")
+      .select("*").ilike("correo",email.replace(/([%_\\])/g,"\\$1")).limit(2);
+    if(emailError)throw emailError;
+    if((byEmail||[]).length>1)return json({error:"Hay más de un perfil con este correo. Contacta a CUPISSA."},409);
+    profile=byEmail?.[0]||null;
+    if(profile?.cliente_id && String(profile.cliente_id)!==String(legacy.id))return json({error:"El perfil ya está vinculado a otra cuenta. Contacta a CUPISSA."},409);
+  }
+  if(profile && String(profile.correo||"").trim().toLowerCase()!==String(customer.correo||"").trim().toLowerCase()){
+    return json({error:"El correo del pedido debe coincidir con tu perfil CUPISSA."},409);
   }
 
   if (
@@ -1157,7 +1155,6 @@ async function createWebPayment(db: any, body: any) {
   }
 
   if (!profile) {
-    if (!accountEmail) throw new Error("Tu cuenta necesita un correo registrado para vincular el pedido.");
     const { data: created, error: createError } = await db
       .from("clientes_web")
       .insert([
@@ -1166,7 +1163,7 @@ async function createWebPayment(db: any, body: any) {
           nombres: String(customer.nombres),
           apellidos: String(customer.apellidos),
           telefono: String(customer.telefono),
-          correo: accountEmail,
+          correo: String(customer.correo),
           direccion: String(customer.direccion),
           barrio: String(customer.barrio),
           ciudad: String(customer.ciudad),
