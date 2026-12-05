@@ -256,9 +256,9 @@
     const loadGuides=async()=>{
       const confirmed=new Set();
       for(let i=0;i<ids.length;i+=100){
-        const {data,error}=await db().functions.invoke('cupissa-domicilios',{body:{action:'list_guides',pedido_ids:ids.slice(i,i+100)}});
-        if(error||!data?.ok){console.warn('[CUPISSA GUÍAS]',error||data?.error);continue;}
-        for(const id of data.ids||[])if(ids.includes(String(id)))confirmed.add(String(id));
+        const {data,error}=await db().rpc('cupissa_guias_cliente',{p_pedido_ids:ids.slice(i,i+100)});
+        if(error){console.error('[CUPISSA GUÍAS] No se pudieron consultar las guías:',error);continue;}
+        for(const row of data||[])if(ids.includes(String(row.pedido_id)))confirmed.add(String(row.pedido_id));
       }
       if(generation!==proofGeneration)return;
       guideIds=confirmed;
