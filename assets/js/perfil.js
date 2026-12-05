@@ -1880,8 +1880,19 @@
       b.onclick=()=>window.cupissaVerEntregaCliente(order.id);
       $('profile-order-detail').appendChild(b);
     }
-    if(window.__cupissaGuideIds?.has(String(order.id))){const b=document.createElement('button');b.type='button';b.className='cupissa-delivery-client-button';b.textContent='Ver foto de guía';b.onclick=()=>window.cupissaVerGuiaCliente(order.id);$('profile-order-detail').appendChild(b);}
+    $('profile-order-detail').dataset.guideOrderId=String(order.id);
+    window.cupissaRefreshGuideDetail();
     $('profile-order-modal').classList.remove('hidden');
+  };
+
+  window.cupissaRefreshGuideDetail=function(){
+    const detail=$('profile-order-detail');
+    if(!detail)return;
+    const id=detail.dataset.guideOrderId;
+    detail.querySelector('[data-profile-guide]')?.remove();
+    if(!id||!window.__cupissaGuideIds?.has(id))return;
+    const b=document.createElement('button');b.type='button';b.dataset.profileGuide=id;b.className='cupissa-delivery-client-button';
+    b.textContent='Ver foto de guía';b.onclick=()=>window.cupissaVerGuiaCliente(id);detail.appendChild(b);
   };
 
   window.closeProfileOrder = function () {
