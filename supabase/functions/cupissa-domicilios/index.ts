@@ -51,43 +51,6 @@ async function userFromRequest(req:Request) {
   if(error||!data?.user) throw new CupissaEdgeError('AUTH_INVALID','La sesión del administrador es inválida o venció. Cierra sesión y vuelve a entrar.',401);
   return {user:data.user,token,scoped:userClient(token)};
 }
-// Las guías se autorizan por la cuenta propietaria del pedido, no por su
-// estado de entrega ni por el teléfono (que puede cambiar o reutilizarse).
-async function guideOwnerIds(user:any, ids:string[]):Promise<Set<string>> {
-  const allowed=new Set<string>();
-  const email=user.email_confirmed_at?text(user.email).toLowerCase():'';
-  const owns=(c:any)=>String(c?.auth_user_id||'')===String(user.id) ||
-    (!c?.auth_user_id && !!email && extractEmail(c)===email);
-  const {data:orders,error}=await admin.from('pedidos_web').select('*').in('id',ids);
-  if(error)throw error;
-  const webIds=[...new Set((orders||[]).flatMap((o:any)=>[o.cliente_web_id,o.cliente_id].filter(Boolean).map(String)))];
-  let profiles:any[]=[];
-  let legacy:any[]=[];
-  if(webIds.length){
-    const direct=await admin.from('clientes_web').select('*').in('id',webIds);
-    if(direct.error)throw direct.error;
-    const linked=await admin.from('clientes_web').select('*').in('cliente_id',webIds);
-    if(linked.error)throw linked.error;
-    const old=await admin.from('clientes').select('*').in('id',webIds);
-    if(old.error)throw old.error;
-    profiles=[...(direct.data||[]),...(linked.data||[])];
-    legacy=old.data||[];
-  }
-  for(const o of orders||[]){
-    const webId=text(o.cliente_web_id), clientId=text(o.cliente_id);
-    // Si existe vínculo web explícito, es la fuente preferida.
-    const direct=profiles.filter(c=>String(c.id)=== (webId||clientId));
-    if(direct.length){if(direct.some(owns))allowed.add(String(o.id));continue;}
-    if(webId)continue; // No conceder acceso por otra cuenta si el vínculo explícito no aparece.
-    if(clientId){
-      const linked=profiles.filter(c=>String(c.cliente_id||'')===clientId);
-      if(linked.length){if(linked.some(owns))allowed.add(String(o.id));continue;}
-      const old=legacy.find(c=>String(c.id)===clientId);
-      if(old&&owns(old))allowed.add(String(o.id));
-    }
-  }
-  return allowed;
-}
 async function getCourier(id:string) {
   const {data,error}=await admin.from('cupissa_domiciliarios').select('id,nombres,apellidos,telefono,activo').eq('id',id).maybeSingle();
   if(error) throw error;
@@ -258,7 +221,12 @@ Deno.serve(async req=>{
       if(!ids.length)return out({ok:true,ids:[]});
       const {data,error}=await admin.from('cupissa_transportadora').select('pedido_id,guia_path').in('pedido_id',ids);if(error)throw error;
       const registered=(data||[]).filter(row=>typeof row.guia_path==='string'&&row.guia_path.trim());
-      const ownerIds=isAdmin||!registered.length?new Set<string>():await guideOwnerIds(user,registered.map(row=>String(row.pedido_id)));
+      let ownerIds=new Set<string>();
+      if(!isAdmin&&registered.length){
+        const {data:mine,error:mineError}=await scoped.rpc('cupissa_guias_cliente',{p_pedido_ids:registered.map(row=>String(row.pedido_id))});
+        if(mineError)throw mineError;
+        ownerIds=new Set((mine||[]).map((row:any)=>String(row.pedido_id)));
+      }
       const allowed=registered.filter(row=>isAdmin||ownerIds.has(String(row.pedido_id)));
       if(action==='list_guides')return out({ok:true,ids:allowed.map(r=>String(r.pedido_id))});
       if(!allowed.length)return fail('Guía no disponible o no autorizada.',404);
