@@ -55,7 +55,8 @@ function openCartModal() {
                 const shownTotal = shownUnit * Math.max(1,Number(item.cantidad || 1));
                 const product=typeof allProducts!=='undefined' && Array.isArray(allProducts)?allProducts.find(p=>String(p.id)===String(item.productId)):null;
                 const quantity=quantitiesByProduct.get(String(item.productId||''))||Number(item.cantidad||1);
-                const isContraEntrega=(product?.pago_contraentrega===true || (!product && item.pagoContraentrega===true)) && quantity<6 && quantity<Math.max(1,Number(product?.cant_min_mayorista||item.cantidadMinimaMayorista||6));
+                const mandatoryAdvance=cart.reduce((n,line)=>n+Number(line.cantidad||1),0)>=3;
+                const isContraEntrega=!mandatoryAdvance&&(product?.pago_contraentrega===true || (!product && item.pagoContraentrega===true)) && quantity<6 && quantity<Math.max(1,Number(product?.cant_min_mayorista||item.cantidadMinimaMayorista||6));
                 const shownAdvance=isContraEntrega?0:Math.round(shownTotal*Number(product?.porcentaje_anticipo??item.porcentajeAnticipo??20)/100);
                 grandTotal += shownTotal;
                 grandAnticipo += shownAdvance;
